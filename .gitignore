@@ -11,3 +11,6 @@
 # Real Kubernetes secrets (only *.example.yaml files are committed)
 *-secret.yaml
 !*.example.yaml
+
+# Terraform plan files can contain secrets
+*.tfplan

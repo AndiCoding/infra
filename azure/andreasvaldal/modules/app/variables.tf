@@ -1,0 +1,39 @@
+variable "environment" {
+  description = "staging or prod."
+  type        = string
+
+  validation {
+    condition     = contains(["staging", "prod"], var.environment)
+    error_message = "environment must be staging or prod."
+  }
+}
+
+variable "name" {
+  description = "Base name used in resource names (must match the persistent stack)."
+  type        = string
+  default     = "andreasvaldal"
+}
+
+variable "location" {
+  description = "Region for the API (Container Apps)."
+  type        = string
+  default     = "norwayeast"
+}
+
+variable "static_web_app_location" {
+  description = "Static Web Apps is only offered in some regions; content is served from the global edge anyway."
+  type        = string
+  default     = "westeurope"
+}
+
+variable "api_image" {
+  description = "Initial container image. The deploy pipeline (AND-6) replaces it; Terraform ignores later changes."
+  type        = string
+  default     = "mcr.microsoft.com/k8se/quickstart:latest"
+}
+
+variable "api_port" {
+  description = "Port the API container listens on (80 for the quickstart image, 8000 for FastAPI)."
+  type        = number
+  default     = 80
+}
