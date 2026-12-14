@@ -32,6 +32,16 @@ data "azurerm_app_configuration" "main" {
   resource_group_name = data.azurerm_resource_group.persistent.name
 }
 
+data "azurerm_log_analytics_workspace" "main" {
+  name                = "law-${var.name}"
+  resource_group_name = data.azurerm_resource_group.persistent.name
+}
+
+data "azurerm_monitor_action_group" "alerts" {
+  name                = "ag-${var.name}-alerts"
+  resource_group_name = data.azurerm_resource_group.persistent.name
+}
+
 resource "azurerm_resource_group" "app" {
   name     = "rg-${local.suffix}"
   location = var.location
@@ -59,12 +69,18 @@ resource "azurerm_user_assigned_identity" "api" {
   tags                = local.tags
 }
 
-# No Log Analytics workspace on purpose: it is the one piece here that costs money.
+# Linked to the capped Log Analytics workspace (0.1 GB/day stays inside the 5 GB/month free grant).
 resource "azurerm_container_app_environment" "main" {
-  name                = "cae-${local.suffix}"
-  resource_group_name = azurerm_resource_group.app.name
-  location            = azurerm_resource_group.app.location
-  tags                = local.tags
+  name                       = "cae-${local.suffix}"
+  resource_group_name        = azurerm_resource_group.app.name
+  location                   = azurerm_resource_group.app.location
+  log_analytics_workspace_id = data.azurerm_log_analytics_workspace.main.id
+  tags                       = local.tags
+
+  workload_profile {
+    name                  = "Consumption"
+    workload_profile_type = "Consumption"
+  }
 }
 
 resource "azurerm_container_app" "api" {
@@ -72,6 +88,7 @@ resource "azurerm_container_app" "api" {
   resource_group_name          = azurerm_resource_group.app.name
   container_app_environment_id = azurerm_container_app_environment.main.id
   revision_mode                = "Single"
+  workload_profile_name        = "Consumption"
   tags                         = local.tags
 
   identity {
@@ -117,6 +134,11 @@ resource "azurerm_container_app" "api" {
         # DefaultAzureCredential picks the user-assigned identity from this.
         name  = "AZURE_CLIENT_ID"
         value = azurerm_user_assigned_identity.api.client_id
+      }
+
+      env {
+        name  = "APPLICATIONINSIGHTS_CONNECTION_STRING"
+        value = azurerm_application_insights.api.connection_string
       }
     }
   }
@@ -172,5 +194,84 @@ resource "azurerm_app_configuration_feature" "blog" {
   lifecycle {
     # Flipped by hand (portal or `az appconfig feature enable`), not by Terraform.
     ignore_changes = [enabled]
+  }
+}
+
+# --- Monitoring: workspace-based Application Insights + optional availability tests ---
+
+resource "azurerm_application_insights" "api" {
+  name                 = "appi-${local.suffix}"
+  location             = azurerm_resource_group.app.location
+  resource_group_name  = azurerm_resource_group.app.name
+  workspace_id         = data.azurerm_log_analytics_workspace.main.id
+  application_type     = "web"
+  daily_data_cap_in_gb = 0.1
+  retention_in_days    = 30
+  tags                 = local.tags
+}
+
+resource "azurerm_application_insights_standard_web_test" "site" {
+  count                   = var.enable_availability_tests ? 1 : 0
+  name                    = "webtest-${local.suffix}-site"
+  location                = azurerm_resource_group.app.location
+  resource_group_name     = azurerm_resource_group.app.name
+  application_insights_id = azurerm_application_insights.api.id
+  geo_locations           = ["emea-nl-ams-azr"]
+  frequency               = 900
+  timeout                 = 30
+  enabled                 = true
+  tags                    = local.tags
+
+  request {
+    url = "https://${azurerm_static_web_app.site.default_host_name}/"
+  }
+
+  validation_rules {
+    expected_status_code = 200
+  }
+}
+
+resource "azurerm_application_insights_standard_web_test" "api_health" {
+  count                   = var.enable_availability_tests ? 1 : 0
+  name                    = "webtest-${local.suffix}-api"
+  location                = azurerm_resource_group.app.location
+  resource_group_name     = azurerm_resource_group.app.name
+  application_insights_id = azurerm_application_insights.api.id
+  geo_locations           = ["emea-nl-ams-azr"]
+  frequency               = 900
+  timeout                 = 30
+  enabled                 = true
+  tags                    = local.tags
+
+  request {
+    url = "https://${azurerm_container_app.api.ingress[0].fqdn}${var.api_health_path}"
+  }
+
+  validation_rules {
+    expected_status_code = 200
+  }
+}
+
+resource "azurerm_monitor_metric_alert" "availability" {
+  count               = var.enable_availability_tests ? 1 : 0
+  name                = "alert-${local.suffix}-availability"
+  resource_group_name = azurerm_resource_group.app.name
+  scopes              = [azurerm_application_insights.api.id]
+  description         = "Alert when ${var.environment} site or API availability drops below 100%."
+  severity            = 2
+  frequency           = "PT5M"
+  window_size         = "PT15M"
+  tags                = local.tags
+
+  criteria {
+    metric_namespace = "Microsoft.Insights/components"
+    metric_name      = "availabilityResults/availabilityPercentage"
+    aggregation      = "Average"
+    operator         = "LessThan"
+    threshold        = 100
+  }
+
+  action {
+    action_group_id = data.azurerm_monitor_action_group.alerts.id
   }
 }

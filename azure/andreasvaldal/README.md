@@ -38,8 +38,17 @@ cd ../prod && terraform init && terraform apply
 CI (`.github/workflows/terraform.yml`) runs `fmt` and `validate` on PRs. `plan` on PRs and `apply`
 (staging on merge, prod behind approval) come with the GitHub OIDC identity in AND-6.
 
-## Cost
+## Cost & Monitoring
 
 About 0 kr/month at portfolio traffic: free tiers for Cosmos DB, App Configuration and Static Web Apps,
-Container Apps scales to zero, and Key Vault/Storage cost fractions of a krone. Deliberately **no**
-Log Analytics workspace and no Azure Container Registry, because those cost money.
+Container Apps scales to zero, and Key Vault/Storage cost fractions of a krone. `persistent/` also
+provisions a `PerGB2018` Log Analytics workspace capped at `0.1 GB/day` (staying within the 5 GB/month
+free grant), an Azure Portal overview dashboard (`dash-andreasvaldal`), an action group, and an optional
+subscription budget (`budget-andreasvaldal`, 100 kr/month filtered to `project=andreasvaldal`, alerts at
+50% actual, 100% actual, and 100% forecasted) when `TF_VAR_budget_contact_email` is set (comma-separated
+for multiple addresses; never commit real addresses).
+
+Each environment links workspace-based Application Insights (`daily_data_cap_in_gb = 0.1`) and passes
+`APPLICATIONINSIGHTS_CONNECTION_STRING` to the API container. Standard availability web tests stay off
+by default (`enable_availability_tests = false`) because they cost ~$0.0005 per execution. No Azure
+Container Registry is provisioned yet.
