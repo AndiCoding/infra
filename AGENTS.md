@@ -5,6 +5,7 @@ For Claude and Antigravity. Planned in Linear, project "Website v3"; read the is
 ## Always true
 
 - **First, check what needs your review:** in Linear (team `AND`), issues with status **In Review** and the label of the *other* agent (`agent:claude` or `agent:antigravity`); in the app it is the view "Needs review". Review those PRs before starting new work.
+  - Antigravity enforces this via [`.agents/hooks.json`](.agents/hooks.json) (`SessionStart` reminder, `PostToolUse` `call_mcp_tool` check recorder, and `PreToolUse` `run_command` gate before `git worktree add` / `checkout -b` / `switch -c` / `gh pr create`; see `andreasvaldal` `docs/agents/workflow.md`).
 - **This repo is public.** No secrets, keys, IDs, `.tfvars` or Terraform state in git. Secrets come from
   Kubernetes Secrets / Key Vault / environment variables; commit only `*.example.yaml` / `*.tfvars.example`.
 - **One git worktree per issue** (`../infra-and-<n>`), never `main` directly. Branch → PR → review by the other agent → Andreas merges.
