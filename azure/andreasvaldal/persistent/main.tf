@@ -27,7 +27,7 @@ resource "azurerm_resource_group" "persistent" {
 resource "azurerm_cosmosdb_account" "main" {
   name                          = "cosmos-${var.name}"
   resource_group_name           = azurerm_resource_group.persistent.name
-  location                      = azurerm_resource_group.persistent.location
+  location                      = var.cosmos_location # see variables.tf
   offer_type                    = "Standard"
   kind                          = "GlobalDocumentDB"
   free_tier_enabled             = true
@@ -40,7 +40,7 @@ resource "azurerm_cosmosdb_account" "main" {
   }
 
   geo_location {
-    location          = azurerm_resource_group.persistent.location
+    location          = var.cosmos_location
     failover_priority = 0
   }
 
