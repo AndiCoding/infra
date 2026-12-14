@@ -21,3 +21,15 @@ output "app_configuration_name" {
 output "app_configuration_endpoint" {
   value = azurerm_app_configuration.main.endpoint
 }
+
+output "log_analytics_workspace_name" {
+  value = azurerm_log_analytics_workspace.main.name
+}
+
+output "action_group_id" {
+  value = azurerm_monitor_action_group.alerts.id
+}
+
+output "portal_dashboard_id" {
+  value = azurerm_portal_dashboard.overview.id
+}

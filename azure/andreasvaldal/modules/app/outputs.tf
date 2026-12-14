@@ -17,3 +17,7 @@ output "container_app_name" {
 output "resource_group_name" {
   value = azurerm_resource_group.app.name
 }
+
+output "application_insights_name" {
+  value = azurerm_application_insights.api.name
+}

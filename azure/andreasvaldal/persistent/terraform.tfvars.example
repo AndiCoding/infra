@@ -1,0 +1,5 @@
+# Copy values into environment variables (e.g. TF_VAR_budget_contact_email)
+# rather than committing a real terraform.tfvars file to this public repo.
+budget_contact_email = "alerts@example.com"
+budget_amount        = 100
+budget_start_date    = "2026-12-01T00:00:00Z"

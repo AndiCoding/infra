@@ -15,3 +15,21 @@ variable "cosmos_location" {
   type        = string
   default     = "swedencentral"
 }
+
+variable "budget_contact_email" {
+  description = "Comma-separated email address(es) for budget and monitoring alerts. Pass via TF_VAR_budget_contact_email so real addresses are never committed."
+  type        = string
+  default     = ""
+}
+
+variable "budget_amount" {
+  description = "Monthly Azure cost budget threshold in subscription currency (NOK)."
+  type        = number
+  default     = 100
+}
+
+variable "budget_start_date" {
+  description = "First-of-month RFC3339 timestamp for the recurring monthly budget."
+  type        = string
+  default     = "2026-12-01T00:00:00Z"
+}

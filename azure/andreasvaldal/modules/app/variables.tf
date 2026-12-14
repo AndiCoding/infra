@@ -37,3 +37,15 @@ variable "api_port" {
   type        = number
   default     = 80
 }
+
+variable "enable_availability_tests" {
+  description = "Create Application Insights standard web tests for site and API /health (incurs ~$0.0005 per test run; keep false for 0 kr/month)."
+  type        = bool
+  default     = false
+}
+
+variable "api_health_path" {
+  description = "HTTP path checked by the optional API availability test."
+  type        = string
+  default     = "/health"
+}
