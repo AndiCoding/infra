@@ -10,7 +10,7 @@ The subscription comes from `ARM_SUBSCRIPTION_ID` or your `az login`, never from
 | Stack | State | What | Destroy? |
 | --- | --- | --- | --- |
 | `bootstrap/` | local (git-ignored) | Storage account for all other state (Entra ID auth only, versioned) | never |
-| `persistent/` | `persistent.tfstate` | Cosmos DB (free tier), Key Vault, App Configuration (free tier) | never (`prevent_destroy`) |
+| `persistent/` | `persistent.tfstate` | Cosmos DB (free tier, Sweden Central: Norway East had no capacity), Key Vault, App Configuration (free tier) | never (`prevent_destroy`) |
 | `envs/staging/` | `app-staging.tfstate` | Static Web App (+ review apps), Container Apps API, identity, roles, `blog` flag | safe |
 | `envs/prod/` | `app-prod.tfstate` | Same as staging, from `modules/app/` | safe |
 
