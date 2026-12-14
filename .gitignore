@@ -7,3 +7,7 @@
 
 # Environment files
 .env*
+
+# Real Kubernetes secrets (only *.example.yaml files are committed)
+*-secret.yaml
+!*.example.yaml
