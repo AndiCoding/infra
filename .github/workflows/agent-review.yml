@@ -1,0 +1,78 @@
+name: Agent review
+
+# Claude and Antigravity review each other's PRs. This sets the commit status
+# `agent-review` on the PR head: green only when the agent that did NOT build
+# the PR has approved it after the latest commit. See docs: "Agent review".
+#
+#   PR body:  Agent: claude            (or: Agent: antigravity)  = who built it
+#   Review:   Approved-by: antigravity (or: Approved-by: claude)
+#             Changes-requested-by: antigravity  -> red again
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  issue_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  statuses: write
+
+concurrency:
+  group: agent-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  status:
+    name: agent-review
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pull_number = context.payload.pull_request?.number ?? context.payload.issue.number;
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number });
+
+            const setStatus = async (state, description) => {
+              core.info(`${state}: ${description}`);
+              await github.rest.repos.createCommitStatus({
+                owner, repo, sha: pr.head.sha, state, context: 'agent-review',
+                description: description.slice(0, 140),
+              });
+            };
+
+            const built = (pr.body || '').match(/^\s*Agent:\s*(claude|antigravity)\b/im);
+            if (!built) {
+              return setStatus('failure', 'Add "Agent: claude" or "Agent: antigravity" to the PR description');
+            }
+            const author = built[1].toLowerCase();
+            const reviewer = author === 'claude' ? 'antigravity' : 'claude';
+
+            // An approval only counts if it is newer than the latest commit.
+            const { data: head } = await github.rest.repos.getCommit({ owner, repo, ref: pr.head.sha });
+            const headAt = new Date(head.commit.committer.date);
+
+            const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number });
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pull_number });
+            const posts = [
+              ...reviews.filter(r => r.state !== 'DISMISSED').map(r => ({ at: new Date(r.submitted_at), body: r.body || '' })),
+              ...comments.map(c => ({ at: new Date(c.updated_at), body: c.body || '' })),
+            ].filter(p => p.at > headAt).sort((a, b) => a.at - b.at);
+
+            const approve = new RegExp(`^\\s*Approved-by:\\s*${reviewer}\\b`, 'im');
+            const reject = new RegExp(`^\\s*Changes-requested-by:\\s*${reviewer}\\b`, 'im');
+            let verdict = null;
+            for (const p of posts) {
+              if (reject.test(p.body)) verdict = 'changes';
+              else if (approve.test(p.body)) verdict = 'approved';
+            }
+
+            if (verdict === 'approved') return setStatus('success', `Approved by ${reviewer}`);
+            if (verdict === 'changes') return setStatus('failure', `${reviewer} requested changes`);
+            return setStatus('failure', `Waiting for ${reviewer} to approve the latest commit (built by ${author})`);
