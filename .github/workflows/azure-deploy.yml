@@ -1,0 +1,127 @@
+name: Azure Deploy & Rollback
+
+# Manual rollout and rollback workflow for azure/andreasvaldal/ (never runs automatically on PRs).
+# Requires GitHub OIDC repository variables (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID)
+# from AND-6, plus optional secret BUDGET_CONTACT_EMAIL for TF_VAR_budget_contact_email.
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: "Azure stack(s) to target"
+        required: true
+        type: choice
+        default: staging-and-prod
+        options:
+          - persistent
+          - envs/staging
+          - envs/prod
+          - staging-and-prod
+          - all-stacks
+      action:
+        description: "Terraform action (destroy is blocked on persistent)"
+        required: true
+        type: choice
+        default: plan
+        options:
+          - plan
+          - apply
+          - destroy
+      git_ref:
+        description: "Commit SHA, tag, or branch for rollback/rollout (empty = current ref)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: azure-andreasvaldal-${{ inputs.stack }}
+  cancel-in-progress: false
+
+jobs:
+  terraform:
+    name: ${{ inputs.action }} (${{ inputs.stack }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Guard inputs and OIDC configuration
+        shell: bash
+        run: |
+          if [ "${{ inputs.action }}" = "destroy" ] && { [ "${{ inputs.stack }}" = "persistent" ] || [ "${{ inputs.stack }}" = "all-stacks" ]; }; then
+            echo "::error::Refusing to destroy the persistent stack from Actions."
+            exit 1
+          fi
+          if [ -z "${{ vars.AZURE_CLIENT_ID }}" ] || [ -z "${{ vars.AZURE_TENANT_ID }}" ] || [ -z "${{ vars.AZURE_SUBSCRIPTION_ID }}" ]; then
+            echo "::error::Missing OIDC repository variables (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID). Configure federated credentials from AND-6 first."
+            exit 1
+          fi
+
+      - name: Checkout target ref
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.git_ref || github.ref }}
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Run Terraform ${{ inputs.action }}
+        shell: bash
+        env:
+          TF_VAR_budget_contact_email: ${{ secrets.BUDGET_CONTACT_EMAIL }}
+        run: |
+          case "${{ inputs.stack }}" in
+            persistent)
+              STACKS="azure/andreasvaldal/persistent"
+              ;;
+            envs/staging)
+              STACKS="azure/andreasvaldal/envs/staging"
+              ;;
+            envs/prod)
+              STACKS="azure/andreasvaldal/envs/prod"
+              ;;
+            staging-and-prod)
+              STACKS="azure/andreasvaldal/envs/staging azure/andreasvaldal/envs/prod"
+              ;;
+            all-stacks)
+              STACKS="azure/andreasvaldal/persistent azure/andreasvaldal/envs/staging azure/andreasvaldal/envs/prod"
+              ;;
+            *)
+              echo "::error::Unsupported stack: ${{ inputs.stack }}"
+              exit 1
+              ;;
+          esac
+
+          SHA=$(git rev-parse --short HEAD)
+          {
+            echo "## Azure Deploy & Rollback Summary"
+            echo "- **Ref / Commit:** \`${{ inputs.git_ref || github.ref }}\` (\`${SHA}\`)"
+            echo "- **Action:** \`${{ inputs.action }}\`"
+            echo "- **Stacks:** \`${STACKS}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for dir in $STACKS; do
+            echo "::group::${dir}"
+            terraform -chdir="$dir" init -input=false
+            case "${{ inputs.action }}" in
+              plan)
+                terraform -chdir="$dir" plan -input=false -no-color
+                ;;
+              apply)
+                terraform -chdir="$dir" apply -auto-approve -input=false -no-color
+                ;;
+              destroy)
+                terraform -chdir="$dir" destroy -auto-approve -input=false -no-color
+                ;;
+            esac
+            echo "::endgroup::"
+          done

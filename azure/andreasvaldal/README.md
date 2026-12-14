@@ -35,8 +35,12 @@ cd ../envs/staging && terraform init && terraform apply
 cd ../prod && terraform init && terraform apply
 ```
 
-CI (`.github/workflows/terraform.yml`) runs `fmt` and `validate` on PRs. `plan` on PRs and `apply`
-(staging on merge, prod behind approval) come with the GitHub OIDC identity in AND-6.
+CI (`.github/workflows/terraform.yml`) runs `fmt` and `validate` on PRs. Manual rollout and rollback for
+`azure/andreasvaldal/` is available via **Actions → Azure Deploy & Rollback**
+(`.github/workflows/azure-deploy.yml`) with `stack`, `action` (`plan`, `apply`, `destroy` blocked on
+`persistent`), and optional `git_ref` (specify a previous commit SHA or tag to roll back). It uses
+GitHub OIDC variables (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`) configured in
+AND-6 plus optional secret `BUDGET_CONTACT_EMAIL` (`TF_VAR_budget_contact_email`).
 
 ## Cost & Monitoring
 
