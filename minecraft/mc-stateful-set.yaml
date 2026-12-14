@@ -36,7 +36,11 @@ spec:
             - name: USE_AIKAR_FLAGS
               value: "TRUE"
             - name: RCON_PASSWORD
-              value: "rcon-password"
+              valueFrom:
+                secretKeyRef:
+                  name: minecraft-rcon-secret
+                  key: rcon-password
+                  optional: false
           ports:
             - name: minecraft
               containerPort: 25565  # Expose port 25565
