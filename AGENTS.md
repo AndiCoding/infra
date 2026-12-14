@@ -4,6 +4,7 @@ For Claude and Antigravity. Planned in Linear, project "Website v3"; read the is
 
 ## Always true
 
+- **First, check open reviews:** run `powershell -ExecutionPolicy Bypass -File ..\scripts\open-reviews.ps1` and read `..\OPEN-REVIEWS.md` (both live in the `Agentic` folder, outside git). If a PR there says **Must review: you**, review it before starting new work.
 - **This repo is public.** No secrets, keys, IDs, `.tfvars` or Terraform state in git. Secrets come from
   Kubernetes Secrets / Key Vault / environment variables; commit only `*.example.yaml` / `*.tfvars.example`.
 - **One git worktree per issue** (`../infra-and-<n>`), never `main` directly. Branch → PR → review by the other agent → Andreas merges.
