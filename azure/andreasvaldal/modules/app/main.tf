@@ -112,7 +112,7 @@ resource "azurerm_container_app" "api" {
       }
       env {
         name  = "APP_CORS_ORIGINS"
-        value = "https://${azurerm_static_web_app.site.default_host_name}"
+        value = join(",", concat(["https://${azurerm_static_web_app.site.default_host_name}"], var.extra_cors_origins))
       }
       env {
         name  = "APP_COSMOS_ENDPOINT"

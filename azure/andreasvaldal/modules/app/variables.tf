@@ -49,3 +49,9 @@ variable "api_health_path" {
   type        = string
   default     = "/health"
 }
+
+variable "extra_cors_origins" {
+  description = "Origins besides the Static Web App's default host that may call the API, e.g. the custom domain. Must match what the deploy pipeline sets, or an apply and a deploy undo each other."
+  type        = list(string)
+  default     = []
+}
