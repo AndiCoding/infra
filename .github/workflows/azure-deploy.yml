@@ -28,7 +28,7 @@ on:
           - apply
           - destroy
       git_ref:
-        description: "Commit SHA, tag, or branch for rollback/rollout (empty = current ref)"
+        description: "Commit SHA or tag on main for rollback/rollout (empty = current main HEAD)"
         required: false
         type: string
         default: ""
@@ -38,14 +38,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: azure-andreasvaldal-${{ inputs.stack }}
+  group: azure-andreasvaldal
   cancel-in-progress: false
 
 jobs:
   guard:
-    name: Validate inputs
+    name: Validate inputs & pin ref
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      resolved_sha: ${{ steps.resolve_ref.outputs.sha }}
     steps:
       - name: Guard persistent destroy
         shell: bash
@@ -58,6 +60,30 @@ jobs:
             exit 1
           fi
 
+      - name: Checkout repository history
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and verify git_ref is on main
+        id: resolve_ref
+        shell: bash
+        env:
+          TF_REF: ${{ inputs.git_ref }}
+        run: |
+          git fetch --no-recurse-submodules origin main --tags
+          REF="${TF_REF:-HEAD}"
+          SHA=$(git rev-parse --verify "${REF}^{commit}" 2>/dev/null || git rev-parse --verify "origin/${REF}^{commit}" 2>/dev/null) || {
+            echo "::error::Unknown git_ref: ${REF}"
+            exit 1
+          }
+          if ! git merge-base --is-ancestor "$SHA" origin/main; then
+            echo "::error::Refusing to deploy '${REF}' (${SHA}): commit is not an ancestor of origin/main."
+            exit 1
+          fi
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "Verified ${REF} -> ${SHA} (on origin/main)."
+
   plan:
     name: plan (${{ inputs.stack }})
     needs: guard
@@ -65,10 +91,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout target ref
+      - name: Checkout verified commit
         uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.git_ref || github.ref }}
+          ref: ${{ needs.guard.outputs.resolved_sha }}
 
       - uses: hashicorp/setup-terraform@v3
         with:
@@ -84,6 +110,7 @@ jobs:
           TF_VAR_budget_contact_email: ${{ secrets.BUDGET_CONTACT_EMAIL }}
           TF_STACK: ${{ inputs.stack }}
           TF_REF: ${{ inputs.git_ref || github.ref }}
+          TF_SHA: ${{ needs.guard.outputs.resolved_sha }}
         run: |
           if [ -z "$ARM_CLIENT_ID" ] || [ -z "$ARM_TENANT_ID" ] || [ -z "$ARM_SUBSCRIPTION_ID" ]; then
             echo "::error::Missing OIDC variables (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID). See azure/andreasvaldal/README.md."
@@ -102,10 +129,9 @@ jobs:
               ;;
           esac
 
-          SHA=$(git rev-parse --short HEAD)
           {
             echo "## Azure Terraform Plan"
-            echo "- **Ref / Commit:** \`${TF_REF}\` (\`${SHA}\`)"
+            echo "- **Ref / Commit:** \`${TF_REF}\` (\`${TF_SHA}\`)"
             echo "- **Stacks:** \`${STACKS}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -124,16 +150,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout target ref
+      - name: Checkout verified commit
         uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.git_ref || github.ref }}
+          ref: ${{ needs.guard.outputs.resolved_sha }}
 
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_wrapper: false
 
-      - name: Apply persistent stack
+      - name: Plan & apply persistent stack
         shell: bash
         env:
           ARM_USE_OIDC: "true"
@@ -142,20 +168,21 @@ jobs:
           ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           TF_VAR_budget_contact_email: ${{ secrets.BUDGET_CONTACT_EMAIL }}
           TF_REF: ${{ inputs.git_ref || github.ref }}
+          TF_SHA: ${{ needs.guard.outputs.resolved_sha }}
         run: |
           if [ -z "$ARM_CLIENT_ID" ] || [ -z "$ARM_TENANT_ID" ] || [ -z "$ARM_SUBSCRIPTION_ID" ]; then
             echo "::error::Missing OIDC variables (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID). See azure/andreasvaldal/README.md."
             exit 1
           fi
 
-          SHA=$(git rev-parse --short HEAD)
           {
             echo "## Azure Persistent Stack Apply"
-            echo "- **Ref / Commit:** \`${TF_REF}\` (\`${SHA}\`)"
+            echo "- **Ref / Commit:** \`${TF_REF}\` (\`${TF_SHA}\`)"
           } >> "$GITHUB_STEP_SUMMARY"
 
           terraform -chdir="azure/andreasvaldal/persistent" init -input=false
-          terraform -chdir="azure/andreasvaldal/persistent" apply -auto-approve -input=false -no-color
+          terraform -chdir="azure/andreasvaldal/persistent" plan -input=false -no-color -out=tfplan
+          terraform -chdir="azure/andreasvaldal/persistent" apply -input=false -no-color tfplan
 
   staging:
     name: ${{ inputs.action }} (envs/staging)
@@ -170,10 +197,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout target ref
+      - name: Checkout verified commit
         uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.git_ref || github.ref }}
+          ref: ${{ needs.guard.outputs.resolved_sha }}
 
       - uses: hashicorp/setup-terraform@v3
         with:
@@ -188,23 +215,28 @@ jobs:
           ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           TF_ACTION: ${{ inputs.action }}
           TF_REF: ${{ inputs.git_ref || github.ref }}
+          TF_SHA: ${{ needs.guard.outputs.resolved_sha }}
         run: |
           if [ -z "$ARM_CLIENT_ID" ] || [ -z "$ARM_TENANT_ID" ] || [ -z "$ARM_SUBSCRIPTION_ID" ]; then
             echo "::error::Missing OIDC variables (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID). See azure/andreasvaldal/README.md."
             exit 1
           fi
 
-          SHA=$(git rev-parse --short HEAD)
           {
             echo "## Azure Staging Stack"
-            echo "- **Ref / Commit:** \`${TF_REF}\` (\`${SHA}\`)"
+            echo "- **Ref / Commit:** \`${TF_REF}\` (\`${TF_SHA}\`)"
             echo "- **Action:** \`${TF_ACTION}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
           terraform -chdir="azure/andreasvaldal/envs/staging" init -input=false
           case "$TF_ACTION" in
-            apply)   terraform -chdir="azure/andreasvaldal/envs/staging" apply -auto-approve -input=false -no-color ;;
-            destroy) terraform -chdir="azure/andreasvaldal/envs/staging" destroy -auto-approve -input=false -no-color ;;
+            apply)
+              terraform -chdir="azure/andreasvaldal/envs/staging" plan -input=false -no-color -out=tfplan
+              terraform -chdir="azure/andreasvaldal/envs/staging" apply -input=false -no-color tfplan
+              ;;
+            destroy)
+              terraform -chdir="azure/andreasvaldal/envs/staging" destroy -auto-approve -input=false -no-color
+              ;;
             *)
               echo "::error::Unsupported action: $TF_ACTION"
               exit 1
@@ -225,10 +257,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout target ref
+      - name: Checkout verified commit
         uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.git_ref || github.ref }}
+          ref: ${{ needs.guard.outputs.resolved_sha }}
 
       - uses: hashicorp/setup-terraform@v3
         with:
@@ -243,23 +275,28 @@ jobs:
           ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           TF_ACTION: ${{ inputs.action }}
           TF_REF: ${{ inputs.git_ref || github.ref }}
+          TF_SHA: ${{ needs.guard.outputs.resolved_sha }}
         run: |
           if [ -z "$ARM_CLIENT_ID" ] || [ -z "$ARM_TENANT_ID" ] || [ -z "$ARM_SUBSCRIPTION_ID" ]; then
             echo "::error::Missing OIDC variables (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID). See azure/andreasvaldal/README.md."
             exit 1
           fi
 
-          SHA=$(git rev-parse --short HEAD)
           {
             echo "## Azure Production Stack"
-            echo "- **Ref / Commit:** \`${TF_REF}\` (\`${SHA}\`)"
+            echo "- **Ref / Commit:** \`${TF_REF}\` (\`${TF_SHA}\`)"
             echo "- **Action:** \`${TF_ACTION}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
           terraform -chdir="azure/andreasvaldal/envs/prod" init -input=false
           case "$TF_ACTION" in
-            apply)   terraform -chdir="azure/andreasvaldal/envs/prod" apply -auto-approve -input=false -no-color ;;
-            destroy) terraform -chdir="azure/andreasvaldal/envs/prod" destroy -auto-approve -input=false -no-color ;;
+            apply)
+              terraform -chdir="azure/andreasvaldal/envs/prod" plan -input=false -no-color -out=tfplan
+              terraform -chdir="azure/andreasvaldal/envs/prod" apply -input=false -no-color tfplan
+              ;;
+            destroy)
+              terraform -chdir="azure/andreasvaldal/envs/prod" destroy -auto-approve -input=false -no-color
+              ;;
             *)
               echo "::error::Unsupported action: $TF_ACTION"
               exit 1

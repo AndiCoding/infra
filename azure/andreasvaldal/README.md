@@ -38,7 +38,7 @@ cd ../prod && terraform init && terraform apply
 CI (`.github/workflows/terraform.yml`) runs `fmt` and `validate` on PRs. Manual rollout and rollback for
 `azure/andreasvaldal/` is available via **Actions → Azure Deploy & Rollback**
 (`.github/workflows/azure-deploy.yml`) with `stack`, `action` (defaults to `plan`; `destroy` is blocked on
-`persistent`), and optional `git_ref` (specify a previous commit SHA or tag to roll back).
+`persistent`), and optional `git_ref` (specify a previous commit SHA or tag on `main` to roll back; unmerged refs are rejected).
 
 - **GitHub Environments:** `plan` runs ungated. `apply`/`destroy` on `envs/staging` targets the
   `azure-staging` environment, while `apply`/`destroy` on `envs/prod` and `apply` on `persistent` target
