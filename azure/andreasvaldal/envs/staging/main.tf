@@ -4,6 +4,9 @@ module "app" {
 
   # The deploy pipeline runs the FastAPI image here, which listens on 8000.
   api_port = 8000
+
+  # Same origins as APP_CORS_ORIGINS in deploy-staging.yml (AndiCoding/andreasvaldal).
+  extra_cors_origins = ["https://staging.andreasvaldal.com"]
 }
 
 output "site_url" {
