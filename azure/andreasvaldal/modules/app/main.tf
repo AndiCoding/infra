@@ -154,8 +154,14 @@ resource "azurerm_container_app" "api" {
   }
 
   lifecycle {
-    # The deploy pipeline sets the image; Terraform only owns the shape of the app.
-    ignore_changes = [template[0].container[0].image]
+    # The deploy pipeline (AND-6) sets the image and the GHCR pull registry (with its password
+    # secret); Terraform only owns the shape of the app. Without this, an apply would drop the
+    # registry and the API could no longer pull its image.
+    ignore_changes = [
+      template[0].container[0].image,
+      registry,
+      secret,
+    ]
   }
 }
 
