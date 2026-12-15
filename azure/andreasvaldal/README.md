@@ -37,10 +37,23 @@ cd ../prod && terraform init && terraform apply
 
 CI (`.github/workflows/terraform.yml`) runs `fmt` and `validate` on PRs. Manual rollout and rollback for
 `azure/andreasvaldal/` is available via **Actions → Azure Deploy & Rollback**
-(`.github/workflows/azure-deploy.yml`) with `stack`, `action` (`plan`, `apply`, `destroy` blocked on
-`persistent`), and optional `git_ref` (specify a previous commit SHA or tag to roll back). It uses
-GitHub OIDC variables (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`) configured in
-AND-6 plus optional secret `BUDGET_CONTACT_EMAIL` (`TF_VAR_budget_contact_email`).
+(`.github/workflows/azure-deploy.yml`) with `stack`, `action` (defaults to `plan`; `destroy` is blocked on
+`persistent`), and optional `git_ref` (specify a previous commit SHA or tag to roll back).
+
+- **GitHub Environments:** `plan` runs ungated. `apply`/`destroy` on `envs/staging` targets the
+  `azure-staging` environment, while `apply`/`destroy` on `envs/prod` and `apply` on `persistent` target
+  the `azure-prod` environment (configure a required reviewer on `azure-prod` in repository settings).
+- **OIDC & RBAC (separate from `AndiCoding/andreasvaldal`):** `AndiCoding/infra` needs its own Entra ID
+  federated credentials (`repo:AndiCoding/infra:ref:refs/heads/main`,
+  `repo:AndiCoding/infra:environment:azure-staging`, `repo:AndiCoding/infra:environment:azure-prod`) and
+  its own repository variables (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`), plus
+  optional secret `BUDGET_CONTACT_EMAIL` (`TF_VAR_budget_contact_email`). Because the stacks create Azure
+  RBAC and Cosmos SQL role assignments, the identity needs **Owner** (or **Contributor** + **Role Based
+  Access Control Administrator**) on the target scope, plus **Storage Blob Data Contributor** on
+  `standreasvaldaltfstate`.
+- **Rollback note:** rolling back via `git_ref` replays the older Terraform code against current state,
+  which will also destroy resources added since that commit. Always run `action: plan` with the same
+  `git_ref` first to inspect the diff before applying.
 
 ## Cost & Monitoring
 

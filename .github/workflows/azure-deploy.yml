@@ -1,8 +1,9 @@
 name: Azure Deploy & Rollback
 
 # Manual rollout and rollback workflow for azure/andreasvaldal/ (never runs automatically on PRs).
-# Requires GitHub OIDC repository variables (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID)
-# from AND-6, plus optional secret BUDGET_CONTACT_EMAIL for TF_VAR_budget_contact_email.
+# Requires AndiCoding/infra's own Entra ID federated credentials, repo/environment variables
+# (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID), and optional secret
+# BUDGET_CONTACT_EMAIL (mapped to TF_VAR_budget_contact_email). See azure/andreasvaldal/README.md.
 on:
   workflow_dispatch:
     inputs:
@@ -18,7 +19,7 @@ on:
           - staging-and-prod
           - all-stacks
       action:
-        description: "Terraform action (destroy is blocked on persistent)"
+        description: "Terraform action (destroy is blocked on persistent; prod/persistent apply requires approval)"
         required: true
         type: choice
         default: plan
@@ -41,87 +42,226 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  terraform:
-    name: ${{ inputs.action }} (${{ inputs.stack }})
+  guard:
+    name: Validate inputs
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
-      - name: Guard inputs and OIDC configuration
+      - name: Guard persistent destroy
         shell: bash
+        env:
+          TF_ACTION: ${{ inputs.action }}
+          TF_STACK: ${{ inputs.stack }}
         run: |
-          if [ "${{ inputs.action }}" = "destroy" ] && { [ "${{ inputs.stack }}" = "persistent" ] || [ "${{ inputs.stack }}" = "all-stacks" ]; }; then
+          if [ "$TF_ACTION" = "destroy" ] && { [ "$TF_STACK" = "persistent" ] || [ "$TF_STACK" = "all-stacks" ]; }; then
             echo "::error::Refusing to destroy the persistent stack from Actions."
             exit 1
           fi
-          if [ -z "${{ vars.AZURE_CLIENT_ID }}" ] || [ -z "${{ vars.AZURE_TENANT_ID }}" ] || [ -z "${{ vars.AZURE_SUBSCRIPTION_ID }}" ]; then
-            echo "::error::Missing OIDC repository variables (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID). Configure federated credentials from AND-6 first."
-            exit 1
-          fi
 
+  plan:
+    name: plan (${{ inputs.stack }})
+    needs: guard
+    if: inputs.action == 'plan'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
       - name: Checkout target ref
         uses: actions/checkout@v5
         with:
           ref: ${{ inputs.git_ref || github.ref }}
 
-      - name: Azure login (OIDC)
-        uses: azure/login@v2
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_wrapper: false
 
-      - name: Run Terraform ${{ inputs.action }}
+      - name: Run Terraform plan
         shell: bash
         env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           TF_VAR_budget_contact_email: ${{ secrets.BUDGET_CONTACT_EMAIL }}
+          TF_STACK: ${{ inputs.stack }}
+          TF_REF: ${{ inputs.git_ref || github.ref }}
         run: |
-          case "${{ inputs.stack }}" in
-            persistent)
-              STACKS="azure/andreasvaldal/persistent"
-              ;;
-            envs/staging)
-              STACKS="azure/andreasvaldal/envs/staging"
-              ;;
-            envs/prod)
-              STACKS="azure/andreasvaldal/envs/prod"
-              ;;
-            staging-and-prod)
-              STACKS="azure/andreasvaldal/envs/staging azure/andreasvaldal/envs/prod"
-              ;;
-            all-stacks)
-              STACKS="azure/andreasvaldal/persistent azure/andreasvaldal/envs/staging azure/andreasvaldal/envs/prod"
-              ;;
+          if [ -z "$ARM_CLIENT_ID" ] || [ -z "$ARM_TENANT_ID" ] || [ -z "$ARM_SUBSCRIPTION_ID" ]; then
+            echo "::error::Missing OIDC variables (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID). See azure/andreasvaldal/README.md."
+            exit 1
+          fi
+
+          case "$TF_STACK" in
+            persistent)       STACKS="azure/andreasvaldal/persistent" ;;
+            envs/staging)     STACKS="azure/andreasvaldal/envs/staging" ;;
+            envs/prod)        STACKS="azure/andreasvaldal/envs/prod" ;;
+            staging-and-prod) STACKS="azure/andreasvaldal/envs/staging azure/andreasvaldal/envs/prod" ;;
+            all-stacks)       STACKS="azure/andreasvaldal/persistent azure/andreasvaldal/envs/staging azure/andreasvaldal/envs/prod" ;;
             *)
-              echo "::error::Unsupported stack: ${{ inputs.stack }}"
+              echo "::error::Unsupported stack: $TF_STACK"
               exit 1
               ;;
           esac
 
           SHA=$(git rev-parse --short HEAD)
           {
-            echo "## Azure Deploy & Rollback Summary"
-            echo "- **Ref / Commit:** \`${{ inputs.git_ref || github.ref }}\` (\`${SHA}\`)"
-            echo "- **Action:** \`${{ inputs.action }}\`"
+            echo "## Azure Terraform Plan"
+            echo "- **Ref / Commit:** \`${TF_REF}\` (\`${SHA}\`)"
             echo "- **Stacks:** \`${STACKS}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
           for dir in $STACKS; do
             echo "::group::${dir}"
             terraform -chdir="$dir" init -input=false
-            case "${{ inputs.action }}" in
-              plan)
-                terraform -chdir="$dir" plan -input=false -no-color
-                ;;
-              apply)
-                terraform -chdir="$dir" apply -auto-approve -input=false -no-color
-                ;;
-              destroy)
-                terraform -chdir="$dir" destroy -auto-approve -input=false -no-color
-                ;;
-            esac
+            terraform -chdir="$dir" plan -input=false -no-color
             echo "::endgroup::"
           done
+
+  persistent:
+    name: ${{ inputs.action }} (persistent)
+    needs: guard
+    if: inputs.action == 'apply' && (inputs.stack == 'persistent' || inputs.stack == 'all-stacks')
+    environment: azure-prod
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout target ref
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.git_ref || github.ref }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Apply persistent stack
+        shell: bash
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          TF_VAR_budget_contact_email: ${{ secrets.BUDGET_CONTACT_EMAIL }}
+          TF_REF: ${{ inputs.git_ref || github.ref }}
+        run: |
+          if [ -z "$ARM_CLIENT_ID" ] || [ -z "$ARM_TENANT_ID" ] || [ -z "$ARM_SUBSCRIPTION_ID" ]; then
+            echo "::error::Missing OIDC variables (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID). See azure/andreasvaldal/README.md."
+            exit 1
+          fi
+
+          SHA=$(git rev-parse --short HEAD)
+          {
+            echo "## Azure Persistent Stack Apply"
+            echo "- **Ref / Commit:** \`${TF_REF}\` (\`${SHA}\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          terraform -chdir="azure/andreasvaldal/persistent" init -input=false
+          terraform -chdir="azure/andreasvaldal/persistent" apply -auto-approve -input=false -no-color
+
+  staging:
+    name: ${{ inputs.action }} (envs/staging)
+    needs: [guard, persistent]
+    if: >-
+      always() &&
+      needs.guard.result == 'success' &&
+      (needs.persistent.result == 'success' || needs.persistent.result == 'skipped') &&
+      inputs.action != 'plan' &&
+      (inputs.stack == 'envs/staging' || inputs.stack == 'staging-and-prod' || inputs.stack == 'all-stacks')
+    environment: azure-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout target ref
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.git_ref || github.ref }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Run Terraform on envs/staging
+        shell: bash
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          TF_ACTION: ${{ inputs.action }}
+          TF_REF: ${{ inputs.git_ref || github.ref }}
+        run: |
+          if [ -z "$ARM_CLIENT_ID" ] || [ -z "$ARM_TENANT_ID" ] || [ -z "$ARM_SUBSCRIPTION_ID" ]; then
+            echo "::error::Missing OIDC variables (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID). See azure/andreasvaldal/README.md."
+            exit 1
+          fi
+
+          SHA=$(git rev-parse --short HEAD)
+          {
+            echo "## Azure Staging Stack"
+            echo "- **Ref / Commit:** \`${TF_REF}\` (\`${SHA}\`)"
+            echo "- **Action:** \`${TF_ACTION}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          terraform -chdir="azure/andreasvaldal/envs/staging" init -input=false
+          case "$TF_ACTION" in
+            apply)   terraform -chdir="azure/andreasvaldal/envs/staging" apply -auto-approve -input=false -no-color ;;
+            destroy) terraform -chdir="azure/andreasvaldal/envs/staging" destroy -auto-approve -input=false -no-color ;;
+            *)
+              echo "::error::Unsupported action: $TF_ACTION"
+              exit 1
+              ;;
+          esac
+
+  prod:
+    name: ${{ inputs.action }} (envs/prod)
+    needs: [guard, persistent, staging]
+    if: >-
+      always() &&
+      needs.guard.result == 'success' &&
+      (needs.persistent.result == 'success' || needs.persistent.result == 'skipped') &&
+      (needs.staging.result == 'success' || needs.staging.result == 'skipped') &&
+      inputs.action != 'plan' &&
+      (inputs.stack == 'envs/prod' || inputs.stack == 'staging-and-prod' || inputs.stack == 'all-stacks')
+    environment: azure-prod
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout target ref
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.git_ref || github.ref }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Run Terraform on envs/prod
+        shell: bash
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          TF_ACTION: ${{ inputs.action }}
+          TF_REF: ${{ inputs.git_ref || github.ref }}
+        run: |
+          if [ -z "$ARM_CLIENT_ID" ] || [ -z "$ARM_TENANT_ID" ] || [ -z "$ARM_SUBSCRIPTION_ID" ]; then
+            echo "::error::Missing OIDC variables (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID). See azure/andreasvaldal/README.md."
+            exit 1
+          fi
+
+          SHA=$(git rev-parse --short HEAD)
+          {
+            echo "## Azure Production Stack"
+            echo "- **Ref / Commit:** \`${TF_REF}\` (\`${SHA}\`)"
+            echo "- **Action:** \`${TF_ACTION}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          terraform -chdir="azure/andreasvaldal/envs/prod" init -input=false
+          case "$TF_ACTION" in
+            apply)   terraform -chdir="azure/andreasvaldal/envs/prod" apply -auto-approve -input=false -no-color ;;
+            destroy) terraform -chdir="azure/andreasvaldal/envs/prod" destroy -auto-approve -input=false -no-color ;;
+            *)
+              echo "::error::Unsupported action: $TF_ACTION"
+              exit 1
+              ;;
+          esac
